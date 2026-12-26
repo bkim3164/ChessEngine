@@ -1,7 +1,8 @@
-"""Seed search: fixed-depth negamax with alpha-beta and a material-only evaluation.
+"""Negamax with alpha-beta, MVV-LVA move ordering, quiescence, and iterative deepening
+under time management. Evaluation is material plus piece-square tables.
 
-This is deliberately basic. Improvements (move ordering, quiescence, piece-square tables,
-iterative deepening, time management, repetition handling) are tracked as GitHub issues.
+Remaining improvements (repetition handling, transposition table) are tracked as
+GitHub issues.
 """
 import time
 
@@ -21,6 +22,9 @@ DEFAULT_DEPTH = 3
 TIME_MARGIN = 0.025
 # The deadline is only checked every this many nodes; keep it cheap but responsive.
 NODES_PER_TIME_CHECK = 256
+# Delta pruning: skip a capture in quiescence when even winning the victim outright,
+# plus this margin, cannot lift the score to alpha.
+DELTA_MARGIN = 200
 
 
 class SearchTimeout(Exception):
@@ -140,6 +144,46 @@ def ordered_moves(board: chess.Board) -> list:
     return sorted(board.legal_moves, key=lambda move: move_order_score(board, move), reverse=True)
 
 
+def quiescence(board: chess.Board, alpha: int, beta: int, ply: int, stats: dict,
+               deadline: float | None = None) -> int:
+    """Search only captures until the position is quiet, so the horizon falls on a
+    position whose static evaluation can be trusted.
+
+    Stand-pat: the side to move may decline all captures and take the static score, so a
+    position is never forced below what doing "nothing tactical" is worth. (In check this can
+    overlook a mate; negamax still detects real mates one ply earlier via its move-list check.)
+    """
+    stats["nodes"] += 1
+    if deadline is not None and stats["nodes"] % NODES_PER_TIME_CHECK == 0 \
+            and time.perf_counter() >= deadline:
+        raise SearchTimeout
+    stand_pat = evaluate(board)
+    best = stand_pat
+    if best >= beta:
+        return best
+    if best > alpha:
+        alpha = best
+    captures = sorted(board.generate_legal_captures(),
+                      key=lambda move: move_order_score(board, move), reverse=True)
+    for move in captures:
+        victim = chess.PAWN if board.is_en_passant(move) else board.piece_type_at(move.to_square)
+        gain = PIECE_VALUES[victim]
+        if move.promotion:
+            gain += PIECE_VALUES[move.promotion] - PIECE_VALUES[chess.PAWN]
+        if stand_pat + gain + DELTA_MARGIN <= alpha:
+            continue
+        board.push(move)
+        score = -quiescence(board, -beta, -alpha, ply + 1, stats, deadline)
+        board.pop()
+        if score > best:
+            best = score
+        if best > alpha:
+            alpha = best
+        if alpha >= beta:
+            break
+    return best
+
+
 def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, stats: dict,
             deadline: float | None = None) -> int:
     stats["nodes"] += 1
@@ -153,7 +197,7 @@ def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, sta
     if board.is_insufficient_material():
         return 0
     if depth == 0:
-        return evaluate(board)
+        return quiescence(board, alpha, beta, ply, stats, deadline)
 
     moves.sort(key=lambda move: move_order_score(board, move), reverse=True)
     best = -MATE
