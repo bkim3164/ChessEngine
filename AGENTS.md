@@ -97,4 +97,14 @@ Things to know:
 Add an entry here whenever something went wrong in a way the next agent could repeat. Say what
 happened, the issue or PR number, and the rule that prevents it.
 
-- (none yet)
+- **A search improvement can be unmeasurable against a weak evaluation** (#4). Against the
+  material-only eval, quiescence scored +0 =10 -1 (H0) because ~95% of games were tie-break
+  draws and one coin-flip loss sank the SPRT; after piece-square tables (#5) merged, the same
+  change scored +7 =7 -0 (H1, +191 Elo). If a match is nearly all draws, ask whether the
+  baseline eval can express the improvement at all before concluding the change is bad —
+  and consider landing the eval work first.
+- **Deterministic engines make losses replayable** (#4). Both engines play the same moves given
+  the same opening and limits, so a lost match game can be reproduced move by move with
+  `chess.engine` and inspected. Replaying game 11 of the #4 match showed every White move
+  scoring 0.00 while the king walked into mate — the diagnosis (eval blindness, not a
+  quiescence bug) fell out immediately.
