@@ -1,5 +1,7 @@
 # ChessEngine
 
+[![CI](https://github.com/bkim3164/ChessEngine/actions/workflows/ci.yml/badge.svg)](https://github.com/bkim3164/ChessEngine/actions/workflows/ci.yml)
+
 A small UCI chess engine in Python, built to play on Lichess and developed by coding agents working
 from GitHub issues.
 
