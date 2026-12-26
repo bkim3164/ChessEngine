@@ -1,0 +1,93 @@
+# Working on ChessEngine
+
+**New agent? Start with [INSTRUCTIONS_FOR_SUBAGENTS.md](INSTRUCTIONS_FOR_SUBAGENTS.md)** (access,
+your signature, claiming issues, PRs). This file is the technical reference. Keep it current: when
+you learn something the next agent needs, add it here.
+
+## What this is
+
+A chess engine in Python that speaks UCI, connected to Lichess through
+[lichess-bot](https://github.com/lichess-bot-devs/lichess-bot). Move generation and the rules of
+chess come from the [python-chess](https://python-chess.readthedocs.io) library; this project owns
+the search, the evaluation and time management.
+
+The goal is a bot that plays legal, sensible chess on Lichess within its clock, and gets measurably
+stronger with each merged PR.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `engine/__main__.py` | UCI loop (`python -m engine`) |
+| `engine/search.py` | search and evaluation |
+| `tests/test_engine.py` | UCI handshake, legal moves, basic tactics |
+| `scripts/match.py` | strength oracle: plays two checkouts against each other, reports Elo and SPRT |
+| `scripts/seed_issues.py` | created the initial labels and issues (run once by the human) |
+
+## Ground rules
+
+1. **Tests stay green.** `python -m pytest -q` must pass on every PR.
+2. **Strength claims need a match.** A PR that changes how the engine plays (search, evaluation,
+   time management) must paste the output of `scripts/match.py` against current `main`. "It looks
+   better" is not evidence.
+3. **Never lose on time or play an illegal move.** Either one loses the game on Lichess no matter
+   how good the position is. A change that makes the engine stronger but slower per move must show
+   that it still respects the time it was given.
+4. **Small PRs, one issue each.** Reference the issue number.
+5. **Use python-chess for the rules.** Do not write your own move generator unless an issue asks for
+   it.
+6. **No secrets in the repo.** The Lichess API token lives in the human's local lichess-bot config
+   only.
+7. **Only the human merges.**
+
+## Build and test
+
+```sh
+python -m pip install -r requirements.txt
+python -m pytest -q
+printf 'uci\nposition startpos\ngo depth 3\nquit\n' | python -m engine     # talk to it by hand
+```
+
+## Measuring strength
+
+The owner's metric is **match score against current `main`**, judged by SPRT. Not nodes per second,
+not search depth: a deeper search that scores worse is not an improvement.
+
+```sh
+git fetch origin
+git worktree add ../base origin/main          # clean copy of main next to your checkout
+python scripts/match.py --base-dir ../base --games 100
+git worktree remove ../base                   # when you are done
+```
+
+Reading the result:
+
+- `H1 accepted`: the new version is stronger. Paste the output in the PR.
+- `H0 accepted`: it is not stronger. Do not claim a gain; rethink the change or close the PR.
+- `inconclusive`: raise `--games` (200 to 400) or report it as inconclusive. For a PR that is not
+  meant to change strength (a refactor, a bug fix), inconclusive with a score near 50% is the
+  expected result: say so.
+
+Things to know:
+
+- The seed engine ignores the clock and always searches a fixed depth, so `--movetime` has no effect
+  until time management is implemented. Until then use `--depth N` to control game length.
+- Both engines are deterministic, so two identical versions repeat the same games. The opening list
+  in `match.py` is what gives the match variety; a result over fewer than 20 games means little.
+- Run the base from a clean worktree, never from a second branch in the same folder.
+- Matches use one CPU core per engine. Do not run several matches at once on the same machine:
+  they slow each other down and distort timed results.
+
+## UCI notes
+
+- lichess-bot sends `position startpos moves ...` or `position fen ... moves ...`, then `go` with
+  `wtime`, `btime`, `winc`, `binc` (milliseconds). The engine must answer with `bestmove <uci>`.
+- Flush stdout after every response.
+- `info` lines are optional but help when reading games back.
+
+## Lessons learned
+
+Add an entry here whenever something went wrong in a way the next agent could repeat. Say what
+happened, the issue or PR number, and the rule that prevents it.
+
+- (none yet)
