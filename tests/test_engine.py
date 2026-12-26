@@ -8,8 +8,8 @@ import chess
 import pytest
 
 from engine.__main__ import time_budget
-from engine.search import (MATE, PIECE_VALUES, best_move, move_order_score, ordered_moves,
-                           quiescence, search)
+from engine.search import (MATE, PIECE_VALUES, best_move, evaluate, move_order_score,
+                           ordered_moves, quiescence, search)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -185,18 +185,19 @@ def test_quiescence_declines_a_defended_pawn_at_the_horizon():
     board = chess.Board(DEFENDED_PAWN)
     move, score, _ = best_move(board, 1)
     assert move.uci() != "e2e5"
-    # Keeping the queen keeps the material edge: Q vs two pawns = +700. The old search
-    # scored Qxe5 at +800 (evaluated before the recapture) and played it.
-    assert score == 700
+    # Keeping the queen keeps the material edge: Q vs two pawns = +700 before piece-square
+    # bonuses. The old search scored Qxe5 at roughly +800 (evaluated before the recapture)
+    # and played it.
+    assert 600 <= score <= 760
 
 
 def test_quiescence_value_includes_the_recapture():
     board = chess.Board(DEFENDED_PAWN)
     board.push_uci("e2e5")
     score = quiescence(board, -MATE, MATE, 1, {"nodes": 0})
-    # From Black's point of view after Qxe5: stand-pat is -800, but dxe5 removes the queen
-    # and leaves Black a pawn up.
-    assert score == PIECE_VALUES[chess.PAWN]
+    # From Black's point of view after Qxe5: stand-pat is roughly -800, but dxe5 removes the
+    # queen and leaves Black a pawn (plus its square bonus) up.
+    assert PIECE_VALUES[chess.PAWN] <= score < 200
 
 
 def test_quiescence_stand_pat_keeps_a_quiet_position_quiet():
@@ -207,6 +208,33 @@ def test_quiescence_stand_pat_keeps_a_quiet_position_quiet():
 def test_hanging_queen_still_taken_immediately():
     move, _, _ = best_move(chess.Board("4k3/8/8/3q4/8/8/3R4/4K3 w - - 0 1"), 1)
     assert move.uci() == "d2d5"
+
+
+@pytest.mark.parametrize("fen", [
+    chess.STARTING_FEN,
+    KIWIPETE,
+    "r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/2PP1N2/PP3PPP/RNBQ1RK1 w - - 0 6",
+    "8/5k2/8/8/3K4/8/4P3/8 w - - 0 1",   # pawn endgame (no queens: endgame king table)
+    "6k1/5ppp/8/8/8/8/8/R5K1 b - - 0 1",
+], ids=["startpos", "kiwipete", "italian", "pawn endgame", "rook endgame"])
+def test_evaluation_is_symmetric(fen):
+    # A position and its colour-flipped mirror must score the same for the side to move.
+    board = chess.Board(fen)
+    assert evaluate(board) == evaluate(board.mirror())
+
+
+def test_startpos_evaluates_to_zero():
+    assert evaluate(chess.Board()) == 0
+
+
+def test_pst_prefers_the_centre_and_development():
+    # 1.e4 beats 1.a3 (centre pawn), and Nf3 beats Nh3 (knight on the rim).
+    def white_score_after(uci):
+        board = chess.Board()
+        board.push_uci(uci)
+        return -evaluate(board)  # evaluate() is from Black's view after White's move
+    assert white_score_after("e2e4") > white_score_after("a2a3")
+    assert white_score_after("g1f3") > white_score_after("g1h3")
 
 
 def test_no_legal_moves_returns_none():
