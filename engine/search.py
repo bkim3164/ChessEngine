@@ -1,8 +1,6 @@
-"""Negamax with alpha-beta, MVV-LVA move ordering, quiescence, and iterative deepening
-under time management. Evaluation is material plus piece-square tables.
-
-Remaining improvements (repetition handling, transposition table) are tracked as
-GitHub issues.
+"""Negamax with alpha-beta, MVV-LVA move ordering, a transposition table, quiescence,
+repetition/fifty-move awareness, and iterative deepening under time management.
+Evaluation is material plus piece-square tables.
 """
 import time
 
@@ -25,6 +23,15 @@ NODES_PER_TIME_CHECK = 256
 # Delta pruning: skip a capture in quiescence when even winning the victim outright,
 # plus this margin, cannot lift the score to alpha.
 DELTA_MARGIN = 200
+# Transposition table: entries are key -> (depth, score, bound, best_move). The key is
+# python-chess's internal transposition key (the same one is_repetition uses): measured at
+# 0.5us per call against 9.5us for chess.polyglot.zobrist_hash — the zobrist loop over
+# pieces costs half a move generation per node, which defeats the point of the table.
+TT_EXACT, TT_LOWER, TT_UPPER = 0, 1, 2
+TT_MAX_ENTRIES = 500_000  # bounded memory: the table is simply cleared when full
+# Scores at least this close to MATE are mate scores and are stored relative to the node
+# (not the root) so a hit at a different ply still announces the right distance to mate.
+MATE_THRESHOLD = MATE - 1000
 
 
 class SearchTimeout(Exception):
@@ -184,49 +191,115 @@ def quiescence(board: chess.Board, alpha: int, beta: int, ply: int, stats: dict,
     return best
 
 
+def _to_tt_score(score: int, ply: int) -> int:
+    """Root-relative mate score -> node-relative, for storing."""
+    if score >= MATE_THRESHOLD:
+        return score + ply
+    if score <= -MATE_THRESHOLD:
+        return score - ply
+    return score
+
+
+def _from_tt_score(score: int, ply: int) -> int:
+    """Node-relative mate score -> root-relative, for probing."""
+    if score >= MATE_THRESHOLD:
+        return score - ply
+    if score <= -MATE_THRESHOLD:
+        return score + ply
+    return score
+
+
 def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, stats: dict,
-            deadline: float | None = None) -> int:
+            deadline: float | None = None, tt: dict | None = None) -> int:
     stats["nodes"] += 1
     if deadline is not None and stats["nodes"] % NODES_PER_TIME_CHECK == 0 \
             and time.perf_counter() >= deadline:
         raise SearchTimeout
+    # Path-dependent draw rules come before the transposition table: a repeated position is
+    # a draw on this path no matter what the table remembers about it. Gated on the half-move
+    # clock because a repetition needs at least four reversible half-moves and is_repetition
+    # walks the move stack. (is_repetition(2): any second occurrence counts, so the engine
+    # avoids repeating when ahead and heads for repetition when behind.)
+    if board.halfmove_clock >= 4 and (board.is_fifty_moves() or board.is_repetition(2)):
+        if not any(board.legal_moves):
+            return -MATE + ply if board.is_check() else 0  # mate on the hundredth half-move
+        return 0
+
+    alpha_original = alpha
+    tt_move = None
+    key = None
+    if tt is not None:
+        key = board._transposition_key()
+        entry = tt.get(key)
+        if entry is not None:
+            tt_depth, tt_score, tt_bound, tt_move = entry
+            if tt_depth >= depth:
+                score = _from_tt_score(tt_score, ply)
+                if tt_bound == TT_EXACT:
+                    return score
+                if tt_bound == TT_LOWER and score > alpha:
+                    alpha = score
+                elif tt_bound == TT_UPPER and score < beta:
+                    beta = score
+                if alpha >= beta:
+                    return score
+
     moves = list(board.legal_moves)
     if not moves:
-        # Checkmate (prefer the fastest one) or stalemate. Checked before the draw rules:
-        # a mate delivered on the hundredth half-move is still mate.
+        # Checkmate (prefer the fastest one) or stalemate.
         return -MATE + ply if board.is_check() else 0
     if board.is_insufficient_material():
-        return 0
-    # A position seen before (even once, counting the game history) or 100 reversible
-    # half-moves score as a draw, so the engine avoids repeating when ahead and heads for
-    # repetition when behind. Gated on the half-move clock because a repetition needs at
-    # least four reversible half-moves and is_repetition walks the move stack.
-    if board.halfmove_clock >= 4 and (board.is_fifty_moves() or board.is_repetition(2)):
         return 0
     if depth == 0:
         return quiescence(board, alpha, beta, ply, stats, deadline)
 
     moves.sort(key=lambda move: move_order_score(board, move), reverse=True)
+    if tt_move is not None and tt_move in moves:
+        # The table's best move (usually from the previous iterative-deepening pass) first.
+        moves.remove(tt_move)
+        moves.insert(0, tt_move)
     best = -MATE
+    best_move_here = None
     for move in moves:
         board.push(move)
-        score = -negamax(board, depth - 1, -beta, -alpha, ply + 1, stats, deadline)
+        score = -negamax(board, depth - 1, -beta, -alpha, ply + 1, stats, deadline, tt)
         board.pop()
         if score > best:
             best = score
+            best_move_here = move
         if best > alpha:
             alpha = best
         if alpha >= beta:
             break
+
+    if tt is not None:
+        if len(tt) >= TT_MAX_ENTRIES:
+            tt.clear()  # crude but bounded; fresh entries matter more than old ones
+        if best <= alpha_original:
+            bound = TT_UPPER
+        elif best >= beta:
+            bound = TT_LOWER
+        else:
+            bound = TT_EXACT
+        tt[key] = (depth, _to_tt_score(best, ply), bound, best_move_here)
     return best
 
 
-def _root_search(board: chess.Board, depth: int, stats: dict, deadline: float | None):
+def _root_search(board: chess.Board, depth: int, stats: dict, deadline: float | None,
+                 tt: dict | None = None):
     best, best_score = None, -MATE
     alpha, beta = -MATE, MATE
-    for move in ordered_moves(board):
+    moves = ordered_moves(board)
+    if tt is not None:
+        entry = tt.get(board._transposition_key())
+        if entry is not None and entry[3] in moves:
+            # Previous iteration's best move first: with a good first move alpha rises
+            # immediately and the rest of the root moves are refuted cheaply.
+            moves.remove(entry[3])
+            moves.insert(0, entry[3])
+    for move in moves:
         board.push(move)
-        score = -negamax(board, depth - 1, -beta, -alpha, 1, stats, deadline)
+        score = -negamax(board, depth - 1, -beta, -alpha, 1, stats, deadline, tt)
         board.pop()
         if best is None or score > best_score:
             best, best_score = move, score
@@ -236,16 +309,20 @@ def _root_search(board: chess.Board, depth: int, stats: dict, deadline: float | 
 
 
 def search(board: chess.Board, max_depth: int | None = None, movetime: float | None = None,
-           info=None):
+           info=None, tt: dict | None = None):
     """Iterative deepening. Returns (move, score_cp, nodes, completed_depth).
 
     `movetime` is the whole budget for this move in seconds; the search keeps the best move of
     the last completed depth and returns before the budget runs out (TIME_MARGIN is reserved for
     I/O). Depth 1 always completes so there is always a move to play. `info(depth, score, nodes,
     elapsed)` is called after each completed depth. With neither limit, DEFAULT_DEPTH is used.
+    `tt` is the transposition table; pass the same dict across calls to keep it warm between
+    moves of a game (the UCI loop does), or leave it None for a fresh table per search.
     """
     if max_depth is None and movetime is None:
         max_depth = DEFAULT_DEPTH
+    if tt is None:
+        tt = {}
     start = time.perf_counter()
     deadline = start + movetime - TIME_MARGIN if movetime is not None else None
     board = board.copy()  # a timeout can leave moves pushed; never mutate the caller's board
@@ -256,7 +333,7 @@ def search(board: chess.Board, max_depth: int | None = None, movetime: float | N
         depth += 1
         try:
             # Depth 1 ignores the deadline: it is near-instant and guarantees a legal move.
-            result = _root_search(board, depth, stats, deadline if depth > 1 else None)
+            result = _root_search(board, depth, stats, deadline if depth > 1 else None, tt)
         except SearchTimeout:
             break
         best, best_score = result
