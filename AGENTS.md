@@ -38,7 +38,12 @@ stronger with each merged PR.
    it.
 6. **No secrets in the repo.** The Lichess API token lives in the human's local lichess-bot config
    only.
-7. **Only the human merges.**
+7. **Merge your own PR once CI is green.** (Changed from "only the human merges" at the owner's
+   request, 2026-12-25.) Wait for the PR's checks to pass, use a merge commit (`gh pr merge
+   --merge --delete-branch`), and never bypass a failing check. The human still reads the PRs;
+   address any comment that arrives, even after the merge.
+
+8. **Keep the `Co-Authored-By` trailer** your tool adds to commits, alongside your `Agent:` trailer.
 
 ## Build and test
 
