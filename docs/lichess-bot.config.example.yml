@@ -1,0 +1,28 @@
+# Example lichess-bot config for this engine. Copy to your lichess-bot folder as config.yml
+# and fill in the token. NEVER commit the real config: the token is a credential.
+# Full reference: https://github.com/lichess-bot-devs/lichess-bot/blob/master/config.yml.default
+
+token: ""                        # Lichess OAuth token with the bot:play scope. KEEP OUT OF GIT.
+url: "https://lichess.org/"
+
+engine:
+  dir: "../ChessEngine/scripts/" # assumes lichess-bot and ChessEngine are sibling folders
+  name: "run_engine.bat"         # Windows; use "run_engine.sh" on Linux/macOS
+  working_dir: ""
+  protocol: "uci"
+  ponder: false                  # the engine does not ponder
+
+challenge:
+  concurrency: 1                 # one game at a time
+  sort_by: "best"
+  accept_bot: true
+  only_bot: false
+  variants:
+    - standard
+  time_controls:                 # no zero-increment bullet until the engine is faster
+    - blitz
+    - rapid
+    - classical
+  modes:
+    - casual
+    - rated
