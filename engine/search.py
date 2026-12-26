@@ -192,9 +192,16 @@ def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, sta
         raise SearchTimeout
     moves = list(board.legal_moves)
     if not moves:
-        # Checkmate (prefer the fastest one) or stalemate.
+        # Checkmate (prefer the fastest one) or stalemate. Checked before the draw rules:
+        # a mate delivered on the hundredth half-move is still mate.
         return -MATE + ply if board.is_check() else 0
     if board.is_insufficient_material():
+        return 0
+    # A position seen before (even once, counting the game history) or 100 reversible
+    # half-moves score as a draw, so the engine avoids repeating when ahead and heads for
+    # repetition when behind. Gated on the half-move clock because a repetition needs at
+    # least four reversible half-moves and is_repetition walks the move stack.
+    if board.halfmove_clock >= 4 and (board.is_fifty_moves() or board.is_repetition(2)):
         return 0
     if depth == 0:
         return quiescence(board, alpha, beta, ply, stats, deadline)
