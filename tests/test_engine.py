@@ -8,7 +8,7 @@ import chess
 import pytest
 
 from engine.__main__ import time_budget
-from engine.search import best_move, move_order_score, ordered_moves, search
+from engine.search import best_move, evaluate, move_order_score, ordered_moves, search
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -172,6 +172,33 @@ def test_move_ordering_en_passant_scored_as_pawn_capture():
     ep = chess.Move.from_uci("e5d6")
     assert board.is_en_passant(ep)
     assert move_order_score(board, ep) > 0
+
+
+@pytest.mark.parametrize("fen", [
+    chess.STARTING_FEN,
+    KIWIPETE,
+    "r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/2PP1N2/PP3PPP/RNBQ1RK1 w - - 0 6",
+    "8/5k2/8/8/3K4/8/4P3/8 w - - 0 1",   # pawn endgame (no queens: endgame king table)
+    "6k1/5ppp/8/8/8/8/8/R5K1 b - - 0 1",
+], ids=["startpos", "kiwipete", "italian", "pawn endgame", "rook endgame"])
+def test_evaluation_is_symmetric(fen):
+    # A position and its colour-flipped mirror must score the same for the side to move.
+    board = chess.Board(fen)
+    assert evaluate(board) == evaluate(board.mirror())
+
+
+def test_startpos_evaluates_to_zero():
+    assert evaluate(chess.Board()) == 0
+
+
+def test_pst_prefers_the_centre_and_development():
+    # 1.e4 beats 1.a3 (centre pawn), and Nf3 beats Nh3 (knight on the rim).
+    def white_score_after(uci):
+        board = chess.Board()
+        board.push_uci(uci)
+        return -evaluate(board)  # evaluate() is from Black's view after White's move
+    assert white_score_after("e2e4") > white_score_after("a2a3")
+    assert white_score_after("g1f3") > white_score_after("g1h3")
 
 
 def test_no_legal_moves_returns_none():
