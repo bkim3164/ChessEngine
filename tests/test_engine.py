@@ -8,7 +8,8 @@ import chess
 import pytest
 
 from engine.__main__ import time_budget
-from engine.search import best_move, move_order_score, ordered_moves, search
+from engine.search import (MATE, PIECE_VALUES, best_move, move_order_score, ordered_moves,
+                           quiescence, search)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -172,6 +173,40 @@ def test_move_ordering_en_passant_scored_as_pawn_capture():
     ep = chess.Move.from_uci("e5d6")
     assert board.is_en_passant(ep)
     assert move_order_score(board, ep) > 0
+
+
+# Black's e5 pawn is defended by the d6 pawn; grabbing it trades the queen for a pawn.
+DEFENDED_PAWN = "6k1/8/3p4/4p3/8/8/4Q3/6K1 w - - 0 1"
+
+
+def test_quiescence_declines_a_defended_pawn_at_the_horizon():
+    # At depth 1 the old fixed-depth search evaluated right after Qxe5 and saw +1 pawn;
+    # quiescence keeps searching captures and sees dxe5 winning the queen.
+    board = chess.Board(DEFENDED_PAWN)
+    move, score, _ = best_move(board, 1)
+    assert move.uci() != "e2e5"
+    # Keeping the queen keeps the material edge: Q vs two pawns = +700. The old search
+    # scored Qxe5 at +800 (evaluated before the recapture) and played it.
+    assert score == 700
+
+
+def test_quiescence_value_includes_the_recapture():
+    board = chess.Board(DEFENDED_PAWN)
+    board.push_uci("e2e5")
+    score = quiescence(board, -MATE, MATE, 1, {"nodes": 0})
+    # From Black's point of view after Qxe5: stand-pat is -800, but dxe5 removes the queen
+    # and leaves Black a pawn up.
+    assert score == PIECE_VALUES[chess.PAWN]
+
+
+def test_quiescence_stand_pat_keeps_a_quiet_position_quiet():
+    board = chess.Board()  # startpos: no captures at all
+    assert quiescence(board, -MATE, MATE, 1, {"nodes": 0}) == 0
+
+
+def test_hanging_queen_still_taken_immediately():
+    move, _, _ = best_move(chess.Board("4k3/8/8/3q4/8/8/3R4/4K3 w - - 0 1"), 1)
+    assert move.uci() == "d2d5"
 
 
 def test_no_legal_moves_returns_none():
