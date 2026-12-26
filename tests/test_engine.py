@@ -1,4 +1,5 @@
 """Correctness checks every PR must keep green: UCI handshake, legal moves, basic tactics."""
+import csv
 import subprocess
 import sys
 import time
@@ -47,18 +48,25 @@ def test_bestmove_from_fen():
     assert chess.Move.from_uci(best) in chess.Board(fen).legal_moves
 
 
-# (name, FEN, expected best move in UCI, depth)
-TACTICS = [
-    ("mate in 1, back rank", "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1", "a1a8", 2),
-    ("take the hanging queen", "4k3/8/8/3q4/8/8/3R4/4K3 w - - 0 1", "d2d5", 2),
-    ("black to move takes the hanging rook", "4k3/8/8/8/3r4/8/8/3R2K1 b - - 0 1", "d4d1", 2),
-]
+# The tactics regression suite lives in tests/data/tactics.csv: FEN, accepted move(s) in UCI
+# (several when more than one move wins), search depth, and a comment. Every position was
+# machine-verified when added: mates by exhaustive enumeration with python-chess, material
+# tactics by checking the engine's solution; see issue #9.
+def load_tactics():
+    with open(ROOT / "tests" / "data" / "tactics.csv", newline="", encoding="utf-8") as f:
+        return [(row["fen"], row["accepted_moves"].split(), int(row["depth"]), row["comment"])
+                for row in csv.DictReader(f)]
 
 
-@pytest.mark.parametrize("name,fen,expected,depth", TACTICS, ids=[t[0] for t in TACTICS])
-def test_tactics(name, fen, expected, depth):
-    move, _, _ = best_move(chess.Board(fen), depth)
-    assert move.uci() == expected
+TACTICS = load_tactics()
+
+
+@pytest.mark.parametrize("fen,accepted,depth,comment", TACTICS, ids=[t[3] for t in TACTICS])
+def test_tactics(fen, accepted, depth, comment):
+    board = chess.Board(fen)
+    assert board.is_valid(), f"bad FEN in tactics.csv: {fen}"
+    move, _, _ = best_move(board, depth)
+    assert move.uci() in accepted
 
 
 def test_mate_in_one_is_played():
