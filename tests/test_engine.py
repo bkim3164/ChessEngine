@@ -9,7 +9,7 @@ import pytest
 
 from engine.__main__ import time_budget
 from engine.search import (MATE, PIECE_VALUES, best_move, evaluate, move_order_score,
-                           ordered_moves, quiescence, search)
+                           negamax, ordered_moves, quiescence, search)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -235,6 +235,42 @@ def test_pst_prefers_the_centre_and_development():
         return -evaluate(board)  # evaluate() is from Black's view after White's move
     assert white_score_after("e2e4") > white_score_after("a2a3")
     assert white_score_after("g1f3") > white_score_after("g1h3")
+
+
+def test_fifty_move_rule_is_a_draw_in_search():
+    # White is up queen and pawn but the half-move clock is at 99: every quiet move hits the
+    # fifty-move rule one ply later and scores 0, so the engine must reset the clock with the
+    # pawn to keep its winning score. (No mate in one exists here.)
+    board = chess.Board("7k/8/5K2/8/8/8/2Q3P1/8 w - - 99 80")
+    move, score, _ = best_move(board, 2)
+    board.push(move)
+    assert board.halfmove_clock == 0
+    assert score > 400
+
+
+# White is up a whole rook; a king-and-rook shuffle brings the position back twice.
+# (A rook, not a queen: a queen on a1 would check h8 along the long diagonal.)
+REPEAT_FEN = "7k/8/8/8/8/8/8/R5K1 w - - 0 1"
+SHUFFLE = ["a1a2", "h8g8", "a2a1", "g8h8"]
+
+
+def test_search_scores_a_second_occurrence_as_a_draw():
+    board = chess.Board(REPEAT_FEN)
+    for uci in SHUFFLE:
+        board.push_uci(uci)
+    # The position has now occurred twice in the history; negamax must call it a draw
+    # even though White is a rook up.
+    assert negamax(board, 2, -MATE, MATE, 1, {"nodes": 0}) == 0
+
+
+def test_winning_side_avoids_creating_a_repetition():
+    board = chess.Board(REPEAT_FEN)
+    for uci in SHUFFLE:
+        board.push_uci(uci)
+    move, score, _ = best_move(board, 2)
+    board.push(move)
+    assert not board.is_repetition(2)  # the winning side keeps the game going
+    assert score > 400
 
 
 def test_no_legal_moves_returns_none():
