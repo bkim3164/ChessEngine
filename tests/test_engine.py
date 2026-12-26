@@ -1,12 +1,14 @@
 """Correctness checks every PR must keep green: UCI handshake, legal moves, basic tactics."""
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import chess
 import pytest
 
-from engine.search import best_move, move_order_score, ordered_moves
+from engine.__main__ import time_budget
+from engine.search import best_move, move_order_score, ordered_moves, search
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -70,6 +72,77 @@ def test_mate_in_two_is_found_at_depth_3():
     board = chess.Board("7k/8/8/8/8/8/R7/1R4K1 w - - 0 1")
     _, score, _ = best_move(board, 3)
     assert score > 90_000
+
+
+# A busy middlegame (kiwipete): plenty of legal moves, so depth 4+ takes far longer than the
+# budgets below and the deadline, not the natural end of the search, is what stops it.
+KIWIPETE = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+
+
+@pytest.mark.parametrize("movetime", [0.05, 0.15])
+def test_movetime_is_respected(movetime):
+    board = chess.Board(KIWIPETE)
+    start = time.perf_counter()
+    move, _, _, depth = search(board, movetime=movetime)
+    elapsed = time.perf_counter() - start
+    assert move in board.legal_moves
+    assert depth >= 1
+    assert elapsed < movetime + 0.05  # small margin for the time-check granularity
+
+
+def test_movetime_does_not_mutate_the_board():
+    board = chess.Board(KIWIPETE)
+    search(board, movetime=0.05)
+    assert board.fen() == KIWIPETE
+
+
+def test_iterative_deepening_reaches_deeper_with_more_time():
+    board = chess.Board(KIWIPETE)
+    _, _, _, shallow = search(board, movetime=0.05)
+    _, _, _, deep = search(board, movetime=2.0)
+    assert deep >= shallow
+    assert deep >= 2
+
+
+def test_depth_limit_still_works_without_a_clock():
+    move, score, _, depth = search(chess.Board("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1"), max_depth=2)
+    assert depth == 2
+    assert move.uci() == "a1a8"
+    assert score > 90_000
+
+
+def test_time_budget_spends_a_sensible_fraction_of_the_clock():
+    # 60s left, no increment: 1/30 of the clock.
+    assert time_budget({"wtime": 60_000}, chess.WHITE) == pytest.approx(2.0)
+    # Increment is worth half its value per move.
+    assert time_budget({"wtime": 60_000, "winc": 2_000}, chess.WHITE) == pytest.approx(3.0)
+    # Black reads btime/binc, not wtime/winc.
+    assert time_budget({"wtime": 60_000, "btime": 3_000, "binc": 0}, chess.BLACK) == pytest.approx(0.1)
+    # Never bet more than half a short clock on one move, and never return a zero budget.
+    assert time_budget({"wtime": 100, "winc": 10_000}, chess.WHITE) == pytest.approx(0.05)
+    assert time_budget({"wtime": 0}, chess.WHITE) == pytest.approx(0.001)
+    # movetime is the budget itself; no time control at all means no budget.
+    assert time_budget({"movetime": 250}, chess.WHITE) == pytest.approx(0.25)
+    assert time_budget({}, chess.WHITE) is None
+
+
+def test_uci_go_movetime_reports_depths_and_answers():
+    lines = uci_session(["position startpos", "go movetime 200"])
+    best = [line for line in lines if line.startswith("bestmove ")]
+    assert len(best) == 1
+    assert chess.Move.from_uci(best[0].split()[1]) in chess.Board().legal_moves
+    depths = [int(line.split()[2]) for line in lines if line.startswith("info depth ")]
+    assert depths == sorted(set(depths))  # one info line per completed depth, increasing
+    assert depths and depths[0] == 1
+
+
+def test_uci_go_with_clocks_answers_quickly():
+    lines = uci_session(["position startpos moves e2e4", "go wtime 1000 btime 1000 winc 100 binc 100"])
+    best = [line for line in lines if line.startswith("bestmove ")]
+    assert len(best) == 1
+    board = chess.Board()
+    board.push_uci("e2e4")
+    assert chess.Move.from_uci(best[0].split()[1]) in board.legal_moves
 
 
 def test_move_ordering_mvv_lva():

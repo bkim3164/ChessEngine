@@ -75,8 +75,10 @@ Reading the result:
 
 Things to know:
 
-- The seed engine ignores the clock and always searches a fixed depth, so `--movetime` has no effect
-  until time management is implemented. Until then use `--depth N` to control game length.
+- Since time management (#2) the engine honours `movetime` and `wtime`/`btime`/`winc`/`binc`
+  (budget: clock/30 plus half the increment, capped at half the clock). A base worktree from before
+  #2 still ignores the clock and plays fixed depth 3, so a `--movetime` match against it limits
+  only the new side.
 - Both engines are deterministic, so two identical versions repeat the same games. The opening list
   in `match.py` is what gives the match variety; a result over fewer than 20 games means little.
 - Run the base from a clean worktree, never from a second branch in the same folder.
