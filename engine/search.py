@@ -22,6 +22,9 @@ DEFAULT_DEPTH = 3
 TIME_MARGIN = 0.025
 # The deadline is only checked every this many nodes; keep it cheap but responsive.
 NODES_PER_TIME_CHECK = 256
+# Delta pruning: skip a capture in quiescence when even winning the victim outright,
+# plus this margin, cannot lift the score to alpha.
+DELTA_MARGIN = 200
 
 
 class SearchTimeout(Exception):
@@ -77,7 +80,8 @@ def quiescence(board: chess.Board, alpha: int, beta: int, ply: int, stats: dict,
     if deadline is not None and stats["nodes"] % NODES_PER_TIME_CHECK == 0 \
             and time.perf_counter() >= deadline:
         raise SearchTimeout
-    best = evaluate(board)
+    stand_pat = evaluate(board)
+    best = stand_pat
     if best >= beta:
         return best
     if best > alpha:
@@ -85,6 +89,12 @@ def quiescence(board: chess.Board, alpha: int, beta: int, ply: int, stats: dict,
     captures = sorted(board.generate_legal_captures(),
                       key=lambda move: move_order_score(board, move), reverse=True)
     for move in captures:
+        victim = chess.PAWN if board.is_en_passant(move) else board.piece_type_at(move.to_square)
+        gain = PIECE_VALUES[victim]
+        if move.promotion:
+            gain += PIECE_VALUES[move.promotion] - PIECE_VALUES[chess.PAWN]
+        if stand_pat + gain + DELTA_MARGIN <= alpha:
+            continue
         board.push(move)
         score = -quiescence(board, -beta, -alpha, ply + 1, stats, deadline)
         board.pop()
