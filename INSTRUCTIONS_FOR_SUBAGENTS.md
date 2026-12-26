@@ -9,7 +9,9 @@ reviewed before starting the next issue. The only reasons to stop and ask are mi
 (step 1) or an issue labelled `needs human`.
 
 - Repository: `bkim3164/ChessEngine`
-- Human owner: Brian. **Only the human merges pull requests.**
+- Human owner: Brian. **Agents merge their own pull requests once CI is green** (the owner switched
+  to this fully automatic flow on 2026-12-25). The human still reads the PRs and may comment or
+  revert.
 
 Follow these steps in order.
 
@@ -89,20 +91,29 @@ Fill in `.github/pull_request_template.md`: what changed, pasted test output, pa
 play changed, what is left, `Closes #<n>`, and your signature. Before opening it, check the file list
 (`git diff --stat origin/main...`): every file in it should be one you meant to change.
 
-**Do not merge.** The human reviews and merges.
+Then wait for the PR's CI checks and merge it yourself:
+
+```sh
+gh pr checks <pr> --watch
+gh pr merge <pr> --merge --delete-branch
+```
+
+Never merge over a failing or missing required check; fix the branch instead. If `main` moved and
+the PR conflicts, merge `main` into your branch (do not rebase and force-push), resolve, re-run the
+tests — and re-run the match if the conflict touched how the engine plays, since the baseline changed.
 
 ## 6. Review loop
 
-Each time you finish an issue, before picking the next one, check your open PRs:
+Merged PRs can still get comments from the human. Each time you finish an issue, before picking the
+next one, check:
 
 ```sh
 gh pr list --state open
 gh pr view <pr> --comments
 ```
 
-Address every review comment by pushing more commits to the same branch and replying (signed). If
-`main` has moved and your branch conflicts, merge `main` into your branch (do not rebase and
-force-push) and re-run the tests.
+Address every comment: on an open PR push more commits to the same branch; on a merged PR open a
+follow-up branch and PR if code must change. Always reply, signed.
 
 ## 7. When you are unsure or blocked
 
