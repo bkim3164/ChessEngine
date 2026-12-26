@@ -6,7 +6,7 @@ from pathlib import Path
 import chess
 import pytest
 
-from engine.search import best_move
+from engine.search import best_move, move_order_score, ordered_moves
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -70,6 +70,35 @@ def test_mate_in_two_is_found_at_depth_3():
     board = chess.Board("7k/8/8/8/8/8/R7/1R4K1 w - - 0 1")
     _, score, _ = best_move(board, 3)
     assert score > 90_000
+
+
+def test_move_ordering_mvv_lva():
+    # White pawn, knight and rook can all take the queen on e5; the queen is the most valuable
+    # victim, and among its attackers the pawn is the least valuable, so pawn takes queen goes first.
+    board = chess.Board("4k3/8/8/2p1q3/3P4/3N4/8/4R1K1 w - - 0 1")
+    moves = ordered_moves(board)
+    assert moves[0] == chess.Move.from_uci("d4e5")  # pawn x queen: best victim, cheapest attacker
+    captures = [m for m in moves if board.is_capture(m)]
+    assert moves[: len(captures)] == captures  # all captures before all quiet moves
+    scores = [move_order_score(board, m) for m in moves]
+    assert scores == sorted(scores, reverse=True)
+    # Victims ordered queen before pawn: knight x queen outranks any capture of the c5 pawn.
+    assert captures.index(chess.Move.from_uci("d3e5")) < captures.index(chess.Move.from_uci("d4c5"))
+
+
+def test_move_ordering_promotions_before_quiet_moves():
+    board = chess.Board("4k3/P7/8/8/8/8/8/4K3 w - - 0 1")
+    moves = ordered_moves(board)
+    assert moves[0] == chess.Move.from_uci("a7a8q")  # queen promotion first
+    promotions = [m for m in moves if m.promotion]
+    assert moves[: len(promotions)] == promotions
+
+
+def test_move_ordering_en_passant_scored_as_pawn_capture():
+    board = chess.Board("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2")
+    ep = chess.Move.from_uci("e5d6")
+    assert board.is_en_passant(ep)
+    assert move_order_score(board, ep) > 0
 
 
 def test_no_legal_moves_returns_none():

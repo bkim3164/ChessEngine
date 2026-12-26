@@ -26,6 +26,33 @@ def evaluate(board: chess.Board) -> int:
     return score if board.turn == chess.WHITE else -score
 
 
+# Captures are tried first, ordered by most valuable victim then least valuable attacker
+# (MVV-LVA), then promotions, then the remaining quiet moves in generation order.
+_CAPTURE_BONUS = 1_000_000
+_PROMOTION_BONUS = 100_000
+# For ordering only: capturing with the king is legal but should be tried after other
+# recaptures, so it ranks as the most valuable attacker instead of PIECE_VALUES' 0.
+_KING_ATTACKER_VALUE = 10_000
+
+
+def move_order_score(board: chess.Board, move: chess.Move) -> int:
+    """Ordering score for `move`; higher means search it earlier."""
+    score = 0
+    if board.is_capture(move):
+        victim = chess.PAWN if board.is_en_passant(move) else board.piece_type_at(move.to_square)
+        attacker = board.piece_type_at(move.from_square)
+        attacker_value = _KING_ATTACKER_VALUE if attacker == chess.KING else PIECE_VALUES[attacker]
+        score += _CAPTURE_BONUS + 10 * PIECE_VALUES[victim] - attacker_value
+    if move.promotion:
+        score += _PROMOTION_BONUS + PIECE_VALUES[move.promotion]
+    return score
+
+
+def ordered_moves(board: chess.Board) -> list:
+    """Legal moves sorted for the search: captures (MVV-LVA), promotions, quiet moves."""
+    return sorted(board.legal_moves, key=lambda move: move_order_score(board, move), reverse=True)
+
+
 def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, stats: dict) -> int:
     stats["nodes"] += 1
     moves = list(board.legal_moves)
@@ -37,6 +64,7 @@ def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, sta
     if depth == 0:
         return evaluate(board)
 
+    moves.sort(key=lambda move: move_order_score(board, move), reverse=True)
     best = -MATE
     for move in moves:
         board.push(move)
@@ -56,7 +84,7 @@ def best_move(board: chess.Board, depth: int = DEFAULT_DEPTH):
     stats = {"nodes": 0}
     best, best_score = None, -MATE
     alpha, beta = -MATE, MATE
-    for move in board.legal_moves:
+    for move in ordered_moves(board):
         board.push(move)
         score = -negamax(board, depth - 1, -beta, -alpha, 1, stats)
         board.pop()
