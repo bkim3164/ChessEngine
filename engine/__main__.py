@@ -3,7 +3,7 @@ import sys
 
 import chess
 
-from .search import DEFAULT_DEPTH, best_move
+from .search import search
 
 NAME = "StarterBot"
 AUTHOR = "you and your agents"
@@ -23,14 +23,34 @@ def parse_position(tokens):
     return board
 
 
-def parse_depth(tokens):
-    """The seed engine only honours `go depth N`; clocks and movetime are ignored (see issues)."""
-    if "depth" in tokens:
-        try:
-            return max(1, int(tokens[tokens.index("depth") + 1]))
-        except (IndexError, ValueError):
-            pass
-    return DEFAULT_DEPTH
+def parse_go(tokens):
+    """tokens: everything after the word 'go'. Returns {name: int} for the numeric parameters."""
+    params = {}
+    for name in ("depth", "movetime", "wtime", "btime", "winc", "binc"):
+        if name in tokens:
+            try:
+                params[name] = int(tokens[tokens.index(name) + 1])
+            except (IndexError, ValueError):
+                pass
+    if "depth" in params:
+        params["depth"] = max(1, params["depth"])
+    return params
+
+
+def time_budget(params, turn):
+    """Seconds to spend on this move, or None when `go` set no time control.
+
+    A plain fraction of the remaining clock plus half the increment, capped at half the clock so
+    a short clock is never bet on a single move.
+    """
+    if "movetime" in params:
+        return max(params["movetime"], 1) / 1000
+    remaining = params.get("wtime" if turn == chess.WHITE else "btime")
+    if remaining is None:
+        return None
+    increment = params.get("winc" if turn == chess.WHITE else "binc", 0)
+    budget = min(remaining / 30 + increment / 2, remaining / 2)
+    return max(budget, 1) / 1000
 
 
 def main():
@@ -51,9 +71,12 @@ def main():
         elif cmd == "position":
             board = parse_position(tokens[1:])
         elif cmd == "go":
-            depth = parse_depth(tokens[1:])
-            move, score, nodes = best_move(board, depth)
-            print(f"info depth {depth} score cp {score} nodes {nodes}")
+            params = parse_go(tokens[1:])
+            def report(depth, score, nodes, elapsed):
+                print(f"info depth {depth} score cp {score} nodes {nodes} "
+                      f"time {int(elapsed * 1000)}", flush=True)
+            move, _, _, _ = search(board, max_depth=params.get("depth"),
+                                   movetime=time_budget(params, board.turn), info=report)
             print(f"bestmove {move.uci() if move else '0000'}")
         elif cmd == "quit":
             break

@@ -3,6 +3,8 @@
 This is deliberately basic. Improvements (move ordering, quiescence, piece-square tables,
 iterative deepening, time management, repetition handling) are tracked as GitHub issues.
 """
+import time
+
 import chess
 
 PIECE_VALUES = {
@@ -15,6 +17,14 @@ PIECE_VALUES = {
 }
 MATE = 100_000
 DEFAULT_DEPTH = 3
+# Reserved from the move budget for getting bestmove onto the wire.
+TIME_MARGIN = 0.025
+# The deadline is only checked every this many nodes; keep it cheap but responsive.
+NODES_PER_TIME_CHECK = 256
+
+
+class SearchTimeout(Exception):
+    """Raised inside negamax when the deadline passes; the current depth is discarded."""
 
 
 def evaluate(board: chess.Board) -> int:
@@ -26,8 +36,12 @@ def evaluate(board: chess.Board) -> int:
     return score if board.turn == chess.WHITE else -score
 
 
-def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, stats: dict) -> int:
+def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, stats: dict,
+            deadline: float | None = None) -> int:
     stats["nodes"] += 1
+    if deadline is not None and stats["nodes"] % NODES_PER_TIME_CHECK == 0 \
+            and time.perf_counter() >= deadline:
+        raise SearchTimeout
     moves = list(board.legal_moves)
     if not moves:
         # Checkmate (prefer the fastest one) or stalemate.
@@ -40,7 +54,7 @@ def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, sta
     best = -MATE
     for move in moves:
         board.push(move)
-        score = -negamax(board, depth - 1, -beta, -alpha, ply + 1, stats)
+        score = -negamax(board, depth - 1, -beta, -alpha, ply + 1, stats, deadline)
         board.pop()
         if score > best:
             best = score
@@ -51,17 +65,61 @@ def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, sta
     return best
 
 
-def best_move(board: chess.Board, depth: int = DEFAULT_DEPTH):
-    """Return (move, score_cp, nodes). `move` is None when the side to move has no legal move."""
-    stats = {"nodes": 0}
+def _root_search(board: chess.Board, depth: int, stats: dict, deadline: float | None):
     best, best_score = None, -MATE
     alpha, beta = -MATE, MATE
     for move in board.legal_moves:
         board.push(move)
-        score = -negamax(board, depth - 1, -beta, -alpha, 1, stats)
+        score = -negamax(board, depth - 1, -beta, -alpha, 1, stats, deadline)
         board.pop()
         if best is None or score > best_score:
             best, best_score = move, score
         if best_score > alpha:
             alpha = best_score
-    return best, best_score, stats["nodes"]
+    return best, best_score
+
+
+def search(board: chess.Board, max_depth: int | None = None, movetime: float | None = None,
+           info=None):
+    """Iterative deepening. Returns (move, score_cp, nodes, completed_depth).
+
+    `movetime` is the whole budget for this move in seconds; the search keeps the best move of
+    the last completed depth and returns before the budget runs out (TIME_MARGIN is reserved for
+    I/O). Depth 1 always completes so there is always a move to play. `info(depth, score, nodes,
+    elapsed)` is called after each completed depth. With neither limit, DEFAULT_DEPTH is used.
+    """
+    if max_depth is None and movetime is None:
+        max_depth = DEFAULT_DEPTH
+    start = time.perf_counter()
+    deadline = start + movetime - TIME_MARGIN if movetime is not None else None
+    board = board.copy()  # a timeout can leave moves pushed; never mutate the caller's board
+    stats = {"nodes": 0}
+    best, best_score, completed = None, -MATE, 0
+    depth = 0
+    while max_depth is None or depth < max_depth:
+        depth += 1
+        try:
+            # Depth 1 ignores the deadline: it is near-instant and guarantees a legal move.
+            result = _root_search(board, depth, stats, deadline if depth > 1 else None)
+        except SearchTimeout:
+            break
+        best, best_score = result
+        completed = depth
+        elapsed = time.perf_counter() - start
+        if info is not None:
+            info(completed, best_score, stats["nodes"], elapsed)
+        if best is None:
+            break  # no legal moves; deeper search will not invent one
+        if deadline is not None and time.perf_counter() >= deadline:
+            break
+        # The next depth costs several times the last one; starting it with less than half
+        # the budget left mostly burns time on a depth that will be discarded.
+        if movetime is not None and elapsed >= movetime / 2:
+            break
+    return best, best_score, stats["nodes"], completed
+
+
+def best_move(board: chess.Board, depth: int = DEFAULT_DEPTH):
+    """Return (move, score_cp, nodes). `move` is None when the side to move has no legal move."""
+    move, score, nodes, _ = search(board, max_depth=depth)
+    return move, score, nodes
