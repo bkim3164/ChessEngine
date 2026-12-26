@@ -82,8 +82,14 @@ Things to know:
 - Both engines are deterministic, so two identical versions repeat the same games. The opening list
   in `match.py` is what gives the match variety; a result over fewer than 20 games means little.
 - Run the base from a clean worktree, never from a second branch in the same folder.
-- Matches use one CPU core per engine. Do not run several matches at once on the same machine:
-  they slow each other down and distort timed results.
+- `--concurrency N` (#8) plays N games at once, each worker with its own engine pair. The
+  totals and the SPRT are the same as a sequential run; only the arrival order of results
+  (and therefore the exact early-stop point) can differ.
+- `--pgn FILE` (#8) appends every finished game with the opening and result in the headers, so
+  a surprising match can be replayed and inspected (deterministic engines reproduce each game).
+- Matches use one CPU core per engine, two per concurrent game. Leave cores idle for timed
+  (`--movetime`) matches: an oversubscribed machine distorts them. Do not run several matches
+  at once, and do not run `--concurrency` higher than idle-cores/2.
 
 ## UCI notes
 
@@ -103,6 +109,11 @@ happened, the issue or PR number, and the rule that prevents it.
   change scored +7 =7 -0 (H1, +191 Elo). If a match is nearly all draws, ask whether the
   baseline eval can express the improvement at all before concluding the change is bad —
   and consider landing the eval work first.
+- **A worktree is pinned to the commit it was created at** (#8). `git worktree add ../base
+  origin/main` does not track main: after every merge the worktree is stale and the next match
+  silently compares against an old baseline (discovered when "identical" engines scored +8 -3 —
+  the diff was exactly the feature that had merged in between). Re-create `../base` after every
+  merge to main, before every match.
 - **Deterministic engines make losses replayable** (#4). Both engines play the same moves given
   the same opening and limits, so a lost match game can be reproduced move by move with
   `chess.engine` and inspected. Replaying game 11 of the #4 match showed every White move
