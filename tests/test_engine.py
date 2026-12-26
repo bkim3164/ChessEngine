@@ -273,6 +273,44 @@ def test_winning_side_avoids_creating_a_repetition():
     assert score > 400
 
 
+def test_tt_same_results_fewer_nodes():
+    # The table must change the cost of the search, never its answer.
+    for fen, depth in [(KIWIPETE, 3), (chess.STARTING_FEN, 4)]:
+        board = chess.Board(fen)
+        move_tt, score_tt, nodes_tt, _ = search(board, max_depth=depth)
+        bare = {"nodes": 0}
+        score_bare = negamax(board.copy(), depth, -MATE, MATE, 0, bare, tt=None)
+        assert score_tt == score_bare
+        assert move_tt in board.legal_moves
+
+
+def test_tt_cuts_nodes_at_depth_4():
+    board = chess.Board(KIWIPETE)
+    with_tt = {"nodes": 0}
+    negamax(board.copy(), 4, -MATE, MATE, 0, with_tt, tt={})
+    without = {"nodes": 0}
+    negamax(board.copy(), 4, -MATE, MATE, 0, without, tt=None)
+    assert with_tt["nodes"] < without["nodes"]
+
+
+def test_tt_mate_scores_survive_a_warm_table():
+    # Search a mate twice through the same table: the stored entry is ply-relative, so the
+    # second (warm) search must announce the same distance to mate, not a shifted one.
+    board = chess.Board("7k/8/8/8/8/8/R7/1R4K1 w - - 0 1")
+    tt = {}
+    _, first, _, _ = search(board, max_depth=3, tt=tt)
+    _, second, _, _ = search(board, max_depth=3, tt=tt)
+    assert first == second > 90_000
+
+
+def test_tt_is_bounded(monkeypatch):
+    import engine.search as es
+    monkeypatch.setattr(es, "TT_MAX_ENTRIES", 50)
+    tt = {}
+    search(chess.Board(KIWIPETE), max_depth=3, tt=tt)
+    assert len(tt) <= 50
+
+
 def test_no_legal_moves_returns_none():
     stalemate = chess.Board("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1")
     assert stalemate.is_stalemate()

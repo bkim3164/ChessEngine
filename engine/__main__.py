@@ -55,6 +55,7 @@ def time_budget(params, turn):
 
 def main():
     board = chess.Board()
+    tt = {}  # transposition table, kept warm across moves and cleared on ucinewgame
     for line in sys.stdin:
         tokens = line.split()
         if not tokens:
@@ -68,6 +69,7 @@ def main():
             print("readyok")
         elif cmd == "ucinewgame":
             board = chess.Board()
+            tt.clear()
         elif cmd == "position":
             board = parse_position(tokens[1:])
         elif cmd == "go":
@@ -76,7 +78,7 @@ def main():
                 print(f"info depth {depth} score cp {score} nodes {nodes} "
                       f"time {int(elapsed * 1000)}", flush=True)
             move, _, _, _ = search(board, max_depth=params.get("depth"),
-                                   movetime=time_budget(params, board.turn), info=report)
+                                   movetime=time_budget(params, board.turn), info=report, tt=tt)
             print(f"bestmove {move.uci() if move else '0000'}")
         elif cmd == "quit":
             break
