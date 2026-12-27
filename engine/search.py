@@ -1,6 +1,6 @@
-"""Negamax with alpha-beta, MVV-LVA move ordering, a transposition table, quiescence,
-repetition/fifty-move awareness, and iterative deepening under time management.
-Evaluation is material plus piece-square tables.
+"""Negamax with alpha-beta, move ordering (MVV-LVA captures, killer moves, history),
+a transposition table, quiescence, repetition/fifty-move awareness, and iterative
+deepening under time management. Evaluation is material plus piece-square tables.
 """
 import time
 
@@ -125,22 +125,38 @@ def evaluate(board: chess.Board) -> int:
 
 
 # Captures are tried first, ordered by most valuable victim then least valuable attacker
-# (MVV-LVA), then promotions, then the remaining quiet moves in generation order.
+# (MVV-LVA), then promotions, then killer moves, then the remaining quiet moves by
+# history score (quiet moves that caused beta cutoffs elsewhere in the tree).
 _CAPTURE_BONUS = 1_000_000
 _PROMOTION_BONUS = 100_000
+_KILLER_BONUS = 90_000
+# History scores are clamped below the killer bonus so a long game's accumulated
+# counters can never outrank this ply's killers.
+_HISTORY_CAP = _KILLER_BONUS - 100
 # For ordering only: capturing with the king is legal but should be tried after other
 # recaptures, so it ranks as the most valuable attacker instead of PIECE_VALUES' 0.
 _KING_ATTACKER_VALUE = 10_000
 
 
-def move_order_score(board: chess.Board, move: chess.Move) -> int:
-    """Ordering score for `move`; higher means search it earlier."""
+def move_order_score(board: chess.Board, move: chess.Move, killers=(),
+                     history: dict | None = None) -> int:
+    """Ordering score for `move`; higher means search it earlier.
+
+    `killers` is this ply's killer list (quiet moves that caused a beta cutoff here;
+    first slot is the most recent). `history` maps (turn, from_square, to_square) to a
+    counter raised on every quiet beta cutoff anywhere in the tree.
+    """
     score = 0
     if board.is_capture(move):
         victim = chess.PAWN if board.is_en_passant(move) else board.piece_type_at(move.to_square)
         attacker = board.piece_type_at(move.from_square)
         attacker_value = _KING_ATTACKER_VALUE if attacker == chess.KING else PIECE_VALUES[attacker]
         score += _CAPTURE_BONUS + 10 * PIECE_VALUES[victim] - attacker_value
+    elif move in killers:
+        score += _KILLER_BONUS - list(killers).index(move)
+    elif history is not None:
+        score += min(history.get((board.turn, move.from_square, move.to_square), 0),
+                     _HISTORY_CAP)
     if move.promotion:
         score += _PROMOTION_BONUS + PIECE_VALUES[move.promotion]
     return score
@@ -210,7 +226,8 @@ def _from_tt_score(score: int, ply: int) -> int:
 
 
 def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, stats: dict,
-            deadline: float | None = None, tt: dict | None = None) -> int:
+            deadline: float | None = None, tt: dict | None = None,
+            killers: dict | None = None, history: dict | None = None) -> int:
     stats["nodes"] += 1
     if deadline is not None and stats["nodes"] % NODES_PER_TIME_CHECK == 0 \
             and time.perf_counter() >= deadline:
@@ -253,7 +270,9 @@ def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, sta
     if depth == 0:
         return quiescence(board, alpha, beta, ply, stats, deadline)
 
-    moves.sort(key=lambda move: move_order_score(board, move), reverse=True)
+    ply_killers = killers.get(ply, ()) if killers is not None else ()
+    moves.sort(key=lambda move: move_order_score(board, move, ply_killers, history),
+               reverse=True)
     if tt_move is not None and tt_move in moves:
         # The table's best move (usually from the previous iterative-deepening pass) first.
         moves.remove(tt_move)
@@ -262,7 +281,8 @@ def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, sta
     best_move_here = None
     for move in moves:
         board.push(move)
-        score = -negamax(board, depth - 1, -beta, -alpha, ply + 1, stats, deadline, tt)
+        score = -negamax(board, depth - 1, -beta, -alpha, ply + 1, stats, deadline, tt,
+                         killers, history)
         board.pop()
         if score > best:
             best = score
@@ -270,6 +290,15 @@ def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, sta
         if best > alpha:
             alpha = best
         if alpha >= beta:
+            # A quiet move that refuted this position is likely to refute siblings too:
+            # remember it as a killer for this ply and raise its history counter.
+            if killers is not None and not board.is_capture(move) and not move.promotion:
+                slot = killers.setdefault(ply, [None, None])
+                if slot[0] != move:
+                    slot[1], slot[0] = slot[0], move
+                if history is not None:
+                    hkey = (board.turn, move.from_square, move.to_square)
+                    history[hkey] = history.get(hkey, 0) + depth * depth
             break
 
     if tt is not None:
@@ -286,7 +315,8 @@ def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, sta
 
 
 def _root_search(board: chess.Board, depth: int, stats: dict, deadline: float | None,
-                 tt: dict | None = None):
+                 tt: dict | None = None, killers: dict | None = None,
+                 history: dict | None = None):
     best, best_score = None, -MATE
     alpha, beta = -MATE, MATE
     moves = ordered_moves(board)
@@ -299,7 +329,8 @@ def _root_search(board: chess.Board, depth: int, stats: dict, deadline: float | 
             moves.insert(0, entry[3])
     for move in moves:
         board.push(move)
-        score = -negamax(board, depth - 1, -beta, -alpha, 1, stats, deadline, tt)
+        score = -negamax(board, depth - 1, -beta, -alpha, 1, stats, deadline, tt,
+                         killers, history)
         board.pop()
         if best is None or score > best_score:
             best, best_score = move, score
@@ -323,6 +354,10 @@ def search(board: chess.Board, max_depth: int | None = None, movetime: float | N
         max_depth = DEFAULT_DEPTH
     if tt is None:
         tt = {}
+    # Killers and history are per-move-decision state: fresh here, shared across the
+    # iterative-deepening passes below (a depth-N cutoff move seeds depth N+1's ordering).
+    killers: dict = {}
+    history: dict = {}
     start = time.perf_counter()
     deadline = start + movetime - TIME_MARGIN if movetime is not None else None
     board = board.copy()  # a timeout can leave moves pushed; never mutate the caller's board
@@ -333,7 +368,8 @@ def search(board: chess.Board, max_depth: int | None = None, movetime: float | N
         depth += 1
         try:
             # Depth 1 ignores the deadline: it is near-instant and guarantees a legal move.
-            result = _root_search(board, depth, stats, deadline if depth > 1 else None, tt)
+            result = _root_search(board, depth, stats, deadline if depth > 1 else None, tt,
+                                  killers, history)
         except SearchTimeout:
             break
         best, best_score = result
