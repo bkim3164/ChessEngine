@@ -183,6 +183,35 @@ def test_move_ordering_en_passant_scored_as_pawn_capture():
     assert move_order_score(board, ep) > 0
 
 
+def test_killers_and_history_order_quiet_moves():
+    board = chess.Board()  # startpos: every move is quiet
+    killer1, killer2 = chess.Move.from_uci("g2g3"), chess.Move.from_uci("b1c3")
+    killers = [killer1, killer2]
+    plain = chess.Move.from_uci("a2a3")
+    historic = chess.Move.from_uci("d2d4")
+    history = {(chess.WHITE, chess.D2, chess.D4): 64}
+    # Killers above history moves above untouched quiet moves; killer slot 1 before slot 2.
+    assert move_order_score(board, killer1, killers, history) \
+        > move_order_score(board, killer2, killers, history) \
+        > move_order_score(board, historic, killers, history) \
+        > move_order_score(board, plain, killers, history)
+
+
+def test_killers_and_history_stay_below_captures_and_promotions():
+    # White: Ke1, Rd2, Pa7. Black: Ke8, Qd4. Rxd4 (capture) and a8=Q (promotion) must both
+    # outrank a killer quiet move, which outranks any history score (the cap).
+    board = chess.Board("4k3/P7/8/8/3q4/8/3R4/4K3 w - - 0 1")
+    killer = chess.Move.from_uci("e1f1")
+    huge_history = {(chess.WHITE, chess.D2, chess.D3): 10**9}
+    capture = chess.Move.from_uci("d2d4")
+    promotion = chess.Move.from_uci("a7a8q")
+    historic = chess.Move.from_uci("d2d3")
+    assert move_order_score(board, capture, [killer], huge_history) \
+        > move_order_score(board, promotion, [killer], huge_history) \
+        > move_order_score(board, killer, [killer], huge_history) \
+        > move_order_score(board, historic, [killer], huge_history)
+
+
 # Black's e5 pawn is defended by the d6 pawn; grabbing it trades the queen for a pawn.
 DEFENDED_PAWN = "6k1/8/3p4/4p3/8/8/4Q3/6K1 w - - 0 1"
 
@@ -291,6 +320,20 @@ def test_tt_same_results_fewer_nodes():
         score_bare = negamax(board.copy(), depth, -MATE, MATE, 0, bare, tt=None)
         assert score_tt == score_bare
         assert move_tt in board.legal_moves
+
+
+def test_killers_history_same_score_fewer_nodes():
+    # Like the TT, killer/history ordering must change the cost of the search, never its
+    # result. A quiet-ish middlegame: most cutoffs there come from quiet moves, which is
+    # what killers/history order (in kiwipete captures cause nearly every cutoff and the
+    # node count barely moves).
+    board = chess.Board("r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/2PP1N2/PP3PPP/RNBQ1RK1 w - - 0 6")
+    plain, assisted = {"nodes": 0}, {"nodes": 0}
+    score_plain = negamax(board.copy(), 4, -MATE, MATE, 0, plain, tt=None)
+    score_assisted = negamax(board.copy(), 4, -MATE, MATE, 0, assisted, tt=None,
+                             killers={}, history={})
+    assert score_assisted == score_plain
+    assert assisted["nodes"] < plain["nodes"]
 
 
 def test_tt_cuts_nodes_at_depth_4():
