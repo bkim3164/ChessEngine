@@ -136,6 +136,14 @@ happened, the issue or PR number, and the rule that prevents it.
   across games, so its error bars are far wider than the game count suggests. If a match
   result makes no sense, look at HOW the games ended (termination, final material) before
   trusting it.
+- **Fixed-depth node savings must cross a depth threshold to matter in timed play** (#30).
+  Null-move pruning (R=2, fully guarded) cut nodes 14% and wall clock 17% at fixed depth
+  with identical results — and changed nothing at 0.1s/move: the completed-depth
+  distribution was identical to main and the match said H0 (-13 +/- 49). At depth 2-4 the
+  savings are too small to finish an extra ply, so the pruning risk buys nothing. Before
+  re-trying null move (branch issue-30-null-move has the implementation and tests), check
+  whether typical completed depth has grown to 5+; and for any speedup PR, probe the timed
+  depth distribution, not just fixed-depth node counts.
 - **When two engine versions mostly pick identical moves, diff the game pairs, not the games**
   (#23/#25). Replaying a lost game move by move can show every played move matching both
   versions' preference — the divergence that decided the match may be in the mirror game,
