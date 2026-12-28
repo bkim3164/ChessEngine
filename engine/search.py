@@ -301,10 +301,21 @@ def _tt_store(tt: dict, gen: int, key, depth: int, score: int, bound: int, move)
     tt[key] = (depth, score, bound, move, gen)
 
 
+# Null-move pruning: depth reduction for the "pass and see" search.
+NULL_MOVE_REDUCTION = 2
+
+
+def _has_pieces(board: chess.Board, color: chess.Color) -> bool:
+    """True when `color` has at least one piece that is not a pawn or the king, so
+    passing cannot be the best option only because of zugzwang."""
+    return any(board.pieces(pt, color)
+               for pt in (chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN))
+
+
 def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, stats: dict,
             deadline: float | None = None, tt: dict | None = None,
             killers: dict | None = None, history: dict | None = None,
-            gen: int = 0) -> int:
+            gen: int = 0, null_ok: bool = True) -> int:
     stats["nodes"] += 1
     if deadline is not None and stats["nodes"] % NODES_PER_TIME_CHECK == 0 \
             and time.perf_counter() >= deadline:
@@ -346,6 +357,21 @@ def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, sta
         return 0
     if depth == 0:
         return quiescence(board, alpha, beta, ply, stats, deadline)
+
+    # Null-move pruning: if passing (an illegal luxury) still beats beta after a reduced
+    # search, a real move will too, so the node is pruned. Guards: never in check (the
+    # pass would be illegal in spirit as well), never twice in a row, not in mate-score
+    # windows, and only with non-pawn material so zugzwang cannot be the refutation.
+    if (null_ok and depth >= 3 and beta < MATE_THRESHOLD and not board.is_check()
+            and _has_pieces(board, board.turn) and evaluate(board) >= beta):
+        # The static-eval gate keeps the attempt rate down: a null search only stands a
+        # chance of failing high when standing pat already does.
+        board.push(chess.Move.null())
+        score = -negamax(board, depth - 1 - NULL_MOVE_REDUCTION, -beta, -beta + 1, ply + 1,
+                         stats, deadline, tt, killers, history, gen, False)
+        board.pop()
+        if score >= beta:
+            return score
 
     ply_killers = killers.get(ply, ()) if killers is not None else ()
     moves.sort(key=lambda move: move_order_score(board, move, ply_killers, history),

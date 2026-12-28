@@ -472,3 +472,32 @@ def test_tt_store_evicts_stale_generations_when_full(monkeypatch):
     es._tt_store(tt, 2, "f", 3, 0, es.TT_EXACT, None)
     es._tt_store(tt, 2, "g", 3, 0, es.TT_EXACT, None)
     assert "g" in tt and tt["gen"] == 2 and len(tt) <= 4
+
+
+# Null-move pruning (#30): cheaper trees, guarded against zugzwang and mate windows.
+
+def test_null_move_cuts_nodes_at_fixed_depth(monkeypatch):
+    # null_ok=False only pauses the right for one node (no two nulls in a row), so the
+    # clean global off-switch for comparison is the material guard.
+    import engine.search as es
+    board = chess.Board(KIWIPETE)
+    with_null, without = {"nodes": 0}, {"nodes": 0}
+    es.negamax(board.copy(), 5, -MATE, MATE, 0, with_null, killers={}, history={})
+    monkeypatch.setattr(es, "_has_pieces", lambda board, color: False)
+    es.negamax(board.copy(), 5, -MATE, MATE, 0, without, killers={}, history={})
+    assert with_null["nodes"] < without["nodes"]
+
+
+def test_null_move_zugzwang_guard_needs_a_piece():
+    from engine.search import _has_pieces
+    assert not _has_pieces(chess.Board("8/5k2/8/8/3K4/8/4P3/8 w - - 0 1"), chess.WHITE)
+    assert _has_pieces(chess.Board(KIWIPETE), chess.WHITE)
+
+
+def test_null_move_does_not_spoil_a_pawn_endgame_win():
+    # King in front of its pawn with the opposition: a pure-pawn zugzwang win. The
+    # material guard disables null move here; the search must still find the breakthrough.
+    board = chess.Board("4k3/8/4K3/4P3/8/8/8/8 w - - 0 1")
+    move, score, _, _ = search(board, max_depth=9)  # the pawn queens at ply 9
+    assert move.uci() in ("e6d6", "e6f6")
+    assert score > 500
