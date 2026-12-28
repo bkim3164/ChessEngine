@@ -90,6 +90,14 @@ Things to know:
 - Matches use one CPU core per engine, two per concurrent game. Leave cores idle for timed
   (`--movetime`) matches: an oversubscribed machine distorts them. Do not run several matches
   at once, and do not run `--concurrency` higher than idle-cores/2.
+- **"Enough idle cores" is not enough: keep `--concurrency` at 2 for timed matches** (#23).
+  On a 32-core machine, the same branch measured -79 +/- 87 at `--concurrency 8` and
+  +23 +/- 31 over 400 games at `--concurrency 2` (and won sequential in-process self-play).
+  Four independent concurrency-8 matches were consistently negative, so this is not one
+  unlucky run; 0.1s-per-move games are that sensitive to scheduler/boost-clock jitter even
+  with three quarters of the cores idle. Fixed-`--depth` matches are immune and can use
+  high concurrency, but remember they only have ~20 unique games between deterministic
+  versions.
 
 ## UCI notes
 
