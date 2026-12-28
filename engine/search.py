@@ -110,17 +110,49 @@ KING_ENDGAME = (
     -50, -30, -30, -30, -30, -30, -50, -50)
 
 
+# Manhattan distance to the nearest of the four centre squares: 0 (centre) .. 6 (corner).
+_CENTER_DISTANCE = tuple(
+    min(chess.square_manhattan_distance(sq, centre)
+        for centre in (chess.D4, chess.E4, chess.D5, chess.E5))
+    for sq in chess.SQUARES)
+# Mop-up weights, per manhattan step. They must beat the KING_ENDGAME table's per-square
+# steps (up to ~20), which otherwise pull both kings to the centre and flatten the
+# gradient the winning side needs to make progress.
+_MOP_UP_EDGE = 25
+_MOP_UP_NEAR = 15
+
+
+def _mop_up(board: chess.Board, winner: chess.Color) -> int:
+    """Bonus for cornering a bare king: drive it to the edge, bring the kings together."""
+    loser_king = board.king(not winner)
+    winner_king = board.king(winner)
+    return (_MOP_UP_EDGE * _CENTER_DISTANCE[loser_king]
+            + _MOP_UP_NEAR * (14 - chess.square_manhattan_distance(winner_king, loser_king)))
+
+
 def evaluate(board: chess.Board) -> int:
-    """Material plus piece-square bonuses in centipawns, from the side to move's view."""
+    """Material plus piece-square bonuses in centipawns, from the side to move's view.
+
+    Against a bare king, with at least a rook's material edge, a mop-up term is added:
+    material + PST alone score every shuffle of a won KRvK the same, so the search
+    drifts into the fifty-move rule instead of mating (issue #25).
+    """
     score = 0
+    white_material = black_material = 0
     no_queens = not board.pieces(chess.QUEEN, chess.WHITE) \
         and not board.pieces(chess.QUEEN, chess.BLACK)
     for piece_type, value in PIECE_VALUES.items():
         table = KING_ENDGAME if piece_type == chess.KING and no_queens else PST[piece_type]
         for sq in board.pieces(piece_type, chess.WHITE):
+            white_material += value
             score += value + table[sq ^ 56]
         for sq in board.pieces(piece_type, chess.BLACK):
+            black_material += value
             score -= value + table[sq]
+    if black_material == 0 and white_material >= PIECE_VALUES[chess.ROOK]:
+        score += _mop_up(board, chess.WHITE)
+    elif white_material == 0 and black_material >= PIECE_VALUES[chess.ROOK]:
+        score -= _mop_up(board, chess.BLACK)
     return score if board.turn == chess.WHITE else -score
 
 

@@ -253,7 +253,8 @@ def test_hanging_queen_still_taken_immediately():
     "r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/2PP1N2/PP3PPP/RNBQ1RK1 w - - 0 6",
     "8/5k2/8/8/3K4/8/4P3/8 w - - 0 1",   # pawn endgame (no queens: endgame king table)
     "6k1/5ppp/8/8/8/8/8/R5K1 b - - 0 1",
-], ids=["startpos", "kiwipete", "italian", "pawn endgame", "rook endgame"])
+    "k7/8/2K5/8/8/8/8/7R w - - 0 1",     # bare king: the mop-up term must mirror too
+], ids=["startpos", "kiwipete", "italian", "pawn endgame", "rook endgame", "mop-up"])
 def test_evaluation_is_symmetric(fen):
     # A position and its colour-flipped mirror must score the same for the side to move.
     board = chess.Board(fen)
@@ -367,3 +368,48 @@ def test_no_legal_moves_returns_none():
     assert stalemate.is_stalemate()
     move, _, _ = best_move(stalemate, 2)
     assert move is None
+
+
+# Mop-up evaluation (#25): with a bare king against a decisive material edge, the
+# search must see progress toward mate instead of shuffling into the fifty-move rule.
+
+def self_play(fen, max_plies, depth=4):
+    board = chess.Board(fen)
+    tts = {chess.WHITE: {}, chess.BLACK: {}}  # own table per side, like a real game
+    for _ in range(max_plies):
+        if board.outcome(claim_draw=True):
+            break
+        move, _, _, _ = search(board, max_depth=depth, tt=tts[board.turn])
+        board.push(move)
+    return board.outcome(claim_draw=True)
+
+
+def test_mop_up_converts_krk_within_the_fifty_move_rule():
+    # The KRvK that was adjudicated a draw in the #23 match (both versions self-played
+    # it into a fifty-move draw before the mop-up term existed).
+    outcome = self_play("8/8/8/8/8/4K3/8/3k1R2 b - - 0 84", max_plies=80)
+    assert outcome and outcome.termination == chess.Termination.CHECKMATE
+
+
+def test_mop_up_converts_kqk():
+    outcome = self_play("8/8/8/3Q4/8/2K5/8/6k1 w - - 0 1", max_plies=60)
+    assert outcome and outcome.termination == chess.Termination.CHECKMATE
+
+
+def test_mop_up_prefers_the_bare_king_cornered_and_the_kings_close():
+    # Same material (R + K vs K), White to move in all three.
+    cornered = evaluate(chess.Board("k7/8/2K5/8/8/8/8/7R w - - 0 1"))
+    centred = evaluate(chess.Board("8/8/2K5/4k3/8/8/8/7R w - - 0 1"))
+    assert cornered > centred
+    kings_close = cornered
+    kings_far = evaluate(chess.Board("k7/8/8/8/8/4K3/8/7R w - - 0 1"))
+    assert kings_close > kings_far
+
+
+def test_mop_up_inactive_when_the_defender_has_material():
+    # With a black pawn on the board the mop-up gate must stay closed: the score is
+    # plain material + PST, so adding the pawn changes the eval by roughly its value,
+    # not by hundreds of mop-up centipawns.
+    bare = evaluate(chess.Board("k7/8/2K5/8/8/8/8/7R w - - 0 1"))
+    with_pawn = evaluate(chess.Board("k7/7p/2K5/8/8/8/8/7R w - - 0 1"))
+    assert bare - with_pawn > 300  # mop-up (active only in `bare`) dwarfs the pawn swing
