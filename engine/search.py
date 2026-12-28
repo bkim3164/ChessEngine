@@ -28,7 +28,10 @@ DELTA_MARGIN = 200
 # 0.5us per call against 9.5us for chess.polyglot.zobrist_hash — the zobrist loop over
 # pieces costs half a move generation per node, which defeats the point of the table.
 TT_EXACT, TT_LOWER, TT_UPPER = 0, 1, 2
-TT_MAX_ENTRIES = 500_000  # bounded memory: the table is simply cleared when full
+TT_MAX_ENTRIES = 500_000  # bounded memory: stale generations are evicted when full
+# The table maps key -> (depth, score, bound, best_move, generation). The generation
+# lives in the table itself under the string key "gen" (position keys are tuples, so
+# they cannot collide) and is bumped once per search() call, i.e. per move decision.
 # Scores at least this close to MATE are mate scores and are stored relative to the node
 # (not the root) so a hit at a different ply still announces the right distance to mate.
 MATE_THRESHOLD = MATE - 1000
@@ -278,9 +281,30 @@ def _from_tt_score(score: int, ply: int) -> int:
     return score
 
 
+def _tt_store(tt: dict, gen: int, key, depth: int, score: int, bound: int, move) -> None:
+    """Store an entry, depth-preferred: within one generation a deeper entry for the
+    same position is kept over a shallower one; an entry from an older generation is
+    always replaced. A full table first evicts stale generations, and clears wholesale
+    only if everything is current (bounded memory either way). `gen` is the caller's
+    copy of tt["gen"], passed in so the hot path does not re-read it per store."""
+    old = tt.get(key)
+    if old is not None and old[0] > depth and old[4] == gen:
+        return
+    if old is None and len(tt) >= TT_MAX_ENTRIES:
+        stale = [k for k, v in tt.items() if k != "gen" and v[4] != gen]
+        if stale:
+            for k in stale:
+                del tt[k]
+        else:
+            tt.clear()
+            tt["gen"] = gen
+    tt[key] = (depth, score, bound, move, gen)
+
+
 def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, stats: dict,
             deadline: float | None = None, tt: dict | None = None,
-            killers: dict | None = None, history: dict | None = None) -> int:
+            killers: dict | None = None, history: dict | None = None,
+            gen: int = 0) -> int:
     stats["nodes"] += 1
     if deadline is not None and stats["nodes"] % NODES_PER_TIME_CHECK == 0 \
             and time.perf_counter() >= deadline:
@@ -302,7 +326,7 @@ def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, sta
         key = board._transposition_key()
         entry = tt.get(key)
         if entry is not None:
-            tt_depth, tt_score, tt_bound, tt_move = entry
+            tt_depth, tt_score, tt_bound, tt_move, _ = entry
             if tt_depth >= depth:
                 score = _from_tt_score(tt_score, ply)
                 if tt_bound == TT_EXACT:
@@ -335,7 +359,7 @@ def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, sta
     for move in moves:
         board.push(move)
         score = -negamax(board, depth - 1, -beta, -alpha, ply + 1, stats, deadline, tt,
-                         killers, history)
+                         killers, history, gen)
         board.pop()
         if score > best:
             best = score
@@ -355,21 +379,19 @@ def negamax(board: chess.Board, depth: int, alpha: int, beta: int, ply: int, sta
             break
 
     if tt is not None:
-        if len(tt) >= TT_MAX_ENTRIES:
-            tt.clear()  # crude but bounded; fresh entries matter more than old ones
         if best <= alpha_original:
             bound = TT_UPPER
         elif best >= beta:
             bound = TT_LOWER
         else:
             bound = TT_EXACT
-        tt[key] = (depth, _to_tt_score(best, ply), bound, best_move_here)
+        _tt_store(tt, gen, key, depth, _to_tt_score(best, ply), bound, best_move_here)
     return best
 
 
 def _root_search(board: chess.Board, depth: int, stats: dict, deadline: float | None,
                  tt: dict | None = None, killers: dict | None = None,
-                 history: dict | None = None):
+                 history: dict | None = None, gen: int = 0):
     best, best_score = None, -MATE
     alpha, beta = -MATE, MATE
     moves = ordered_moves(board)
@@ -383,7 +405,7 @@ def _root_search(board: chess.Board, depth: int, stats: dict, deadline: float | 
     for move in moves:
         board.push(move)
         score = -negamax(board, depth - 1, -beta, -alpha, 1, stats, deadline, tt,
-                         killers, history)
+                         killers, history, gen)
         board.pop()
         if best is None or score > best_score:
             best, best_score = move, score
@@ -407,6 +429,10 @@ def search(board: chess.Board, max_depth: int | None = None, movetime: float | N
         max_depth = DEFAULT_DEPTH
     if tt is None:
         tt = {}
+    # One generation per move decision: replacement prefers entries of the current
+    # search, so a warm table ages out rather than filling up with stale positions.
+    gen = tt.get("gen", 0) + 1
+    tt["gen"] = gen
     # Killers and history are per-move-decision state: fresh here, shared across the
     # iterative-deepening passes below (a depth-N cutoff move seeds depth N+1's ordering).
     killers: dict = {}
@@ -422,7 +448,7 @@ def search(board: chess.Board, max_depth: int | None = None, movetime: float | N
         try:
             # Depth 1 ignores the deadline: it is near-instant and guarantees a legal move.
             result = _root_search(board, depth, stats, deadline if depth > 1 else None, tt,
-                                  killers, history)
+                                  killers, history, gen)
         except SearchTimeout:
             break
         best, best_score = result

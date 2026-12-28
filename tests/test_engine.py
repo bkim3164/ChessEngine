@@ -433,3 +433,42 @@ def test_quiescence_detects_checkmate():
     board = chess.Board("R5k1/5ppp/8/8/8/8/8/6K1 b - - 0 1")  # back-rank mate
     assert board.is_checkmate()
     assert quiescence(board, -MATE, MATE, 3, {"nodes": 0}) == -MATE + 3
+
+
+# TT replacement policy (#24): depth-preferred within a generation, age wins across
+# generations, and a full table evicts stale generations before clearing wholesale.
+
+def test_tt_store_keeps_the_deeper_entry_within_a_generation():
+    from engine.search import TT_EXACT, _tt_store
+    tt = {"gen": 1}
+    _tt_store(tt, 1, "k", 5, 100, TT_EXACT, "m5")
+    _tt_store(tt, 1, "k", 3, 200, TT_EXACT, "m3")   # shallower: ignored
+    assert tt["k"] == (5, 100, TT_EXACT, "m5", 1)
+    _tt_store(tt, 1, "k", 5, 300, TT_EXACT, "m5b")  # same depth: fresher result wins
+    assert tt["k"] == (5, 300, TT_EXACT, "m5b", 1)
+
+
+def test_tt_store_lets_a_new_generation_replace_a_deeper_old_entry():
+    from engine.search import TT_EXACT, _tt_store
+    tt = {"gen": 1}
+    _tt_store(tt, 1, "k", 9, 100, TT_EXACT, "deep")
+    tt["gen"] = 2
+    _tt_store(tt, 2, "k", 2, 50, TT_EXACT, "shallow")
+    assert tt["k"] == (2, 50, TT_EXACT, "shallow", 2)
+
+
+def test_tt_store_evicts_stale_generations_when_full(monkeypatch):
+    import engine.search as es
+    monkeypatch.setattr(es, "TT_MAX_ENTRIES", 4)
+    tt = {"gen": 1}
+    es._tt_store(tt, 1, "a", 3, 0, es.TT_EXACT, None)
+    es._tt_store(tt, 1, "b", 3, 0, es.TT_EXACT, None)
+    es._tt_store(tt, 1, "c", 3, 0, es.TT_EXACT, None)  # len(tt) == 4, at the cap
+    tt["gen"] = 2
+    es._tt_store(tt, 2, "d", 3, 0, es.TT_EXACT, None)  # evicts a, b, c (stale), keeps d
+    assert "d" in tt and "a" not in tt and "b" not in tt and "c" not in tt
+    # All current-generation and full again: wholesale clear is the last resort.
+    es._tt_store(tt, 2, "e", 3, 0, es.TT_EXACT, None)
+    es._tt_store(tt, 2, "f", 3, 0, es.TT_EXACT, None)
+    es._tt_store(tt, 2, "g", 3, 0, es.TT_EXACT, None)
+    assert "g" in tt and tt["gen"] == 2 and len(tt) <= 4
