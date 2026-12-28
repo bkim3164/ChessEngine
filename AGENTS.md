@@ -119,3 +119,17 @@ happened, the issue or PR number, and the rule that prevents it.
   `chess.engine` and inspected. Replaying game 11 of the #4 match showed every White move
   scoring 0.00 while the king walked into mate — the diagnosis (eval blindness, not a
   quiescence bug) fell out immediately.
+- **Before mop-up eval (#25), the match oracle was dominated by endgame-conversion luck**
+  (found measuring #23). Without a mate-progress term, a won KRvK scored every shuffle the
+  same: games were adjudicated at the 240-ply cap or drawn by the fifty-move rule, and which
+  version happened to stumble into a mate was a coin flip worth more match points than the
+  change under test. Related trap: a fixed-depth match between deterministic versions has
+  only ~20 unique games (10 openings x 2 colours); repeats differ only through TT carry-over
+  across games, so its error bars are far wider than the game count suggests. If a match
+  result makes no sense, look at HOW the games ended (termination, final material) before
+  trusting it.
+- **When two engine versions mostly pick identical moves, diff the game pairs, not the games**
+  (#23/#25). Replaying a lost game move by move can show every played move matching both
+  versions' preference — the divergence that decided the match may be in the mirror game,
+  where the other version converted the same opening to a win. Compare results per
+  opening-colour pair to find where play actually diverged.
