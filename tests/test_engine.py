@@ -413,3 +413,23 @@ def test_mop_up_inactive_when_the_defender_has_material():
     bare = evaluate(chess.Board("k7/8/2K5/8/8/8/8/7R w - - 0 1"))
     with_pawn = evaluate(chess.Board("k7/7p/2K5/8/8/8/8/7R w - - 0 1"))
     assert bare - with_pawn > 300  # mop-up (active only in `bare`) dwarfs the pawn swing
+
+
+# Quiescence in check (#22): no stand-pat, every legal evasion searched, mates detected.
+
+CHECK_FORK = "6k1/8/8/8/3Q4/3p4/4n3/6K1 w - - 0 1"  # Ne2+ forks Kg1 and Qd4, guarded by the d3 pawn
+
+
+def test_quiescence_in_check_sees_the_fork():
+    board = chess.Board(CHECK_FORK)
+    assert board.is_check()
+    # Statically White is a queen for knight-and-pawn up; the old quiescence stood pat on
+    # that score even though every legal evasion runs into Nxd4 losing the queen.
+    assert evaluate(board) > 300
+    assert quiescence(board, -MATE, MATE, 1, {"nodes": 0}) < -200
+
+
+def test_quiescence_detects_checkmate():
+    board = chess.Board("R5k1/5ppp/8/8/8/8/8/6K1 b - - 0 1")  # back-rank mate
+    assert board.is_checkmate()
+    assert quiescence(board, -MATE, MATE, 3, {"nodes": 0}) == -MATE + 3
