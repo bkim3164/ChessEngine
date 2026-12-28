@@ -205,13 +205,34 @@ def quiescence(board: chess.Board, alpha: int, beta: int, ply: int, stats: dict,
     position whose static evaluation can be trusted.
 
     Stand-pat: the side to move may decline all captures and take the static score, so a
-    position is never forced below what doing "nothing tactical" is worth. (In check this can
-    overlook a mate; negamax still detects real mates one ply earlier via its move-list check.)
+    position is never forced below what doing "nothing tactical" is worth.
+
+    In check there is no stand-pat (doing nothing is not an option) and every legal evasion
+    is searched, not just captures: a horizon check is exactly where the static evaluation
+    cannot be trusted, and standing pat there hid forks and mates (#22). No legal evasion
+    in check is checkmate.
     """
     stats["nodes"] += 1
     if deadline is not None and stats["nodes"] % NODES_PER_TIME_CHECK == 0 \
             and time.perf_counter() >= deadline:
         raise SearchTimeout
+    if board.is_check():
+        evasions = sorted(board.legal_moves,
+                          key=lambda move: move_order_score(board, move), reverse=True)
+        if not evasions:
+            return -MATE + ply
+        best = -MATE
+        for move in evasions:
+            board.push(move)
+            score = -quiescence(board, -beta, -alpha, ply + 1, stats, deadline)
+            board.pop()
+            if score > best:
+                best = score
+            if best > alpha:
+                alpha = best
+            if alpha >= beta:
+                break
+        return best
     stand_pat = evaluate(board)
     best = stand_pat
     if best >= beta:
